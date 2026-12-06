@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手元ログ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@500;700&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 静かな自習室。数字が主役
+   IDEA: 机の上のストップウォッチ
+   PICTURE: 大きな今日の合計時間と状態リング
+   COLOUR and TYPE: stone / black / brick, Schibsted Grotesk + Noto Sans JP
+   LAYOUT: 1カラム。タイマー → 操作 → カメラ → 履歴 */
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#221f1c);--ink:light-dark(#141210,#eeeae4);--sub:light-dark(#5d5852,#a59f97);--line:light-dark(#d3cec7,#38332e);--acc:#c8371e;--ok:light-dark(#1f6f4a,#5cc79a);--warn:light-dark(#9a6a00,#e0b14a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:640px;margin:0 auto;padding:clamp(20px,4vw,40px) 16px 48px}
+h1{font:700 22px/1.2 "Schibsted Grotesk","Noto Sans JP",sans-serif;margin:0 0 4px}
+.lead{color:var(--sub);font-size:14px;margin:0 0 20px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:16px}
+.num{font-family:"Schibsted Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>手元ログ</h1>
+<p class="lead">手元を写すと、手が動いている時間だけを自動で数えます。映像は保存も送信もしません。</p>
+
+<style>
+.timer{text-align:center}
+.ring{width:min(260px,70vw);aspect-ratio:1;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;border:10px solid var(--line);transition:border-color .4s}
+.ring.active{border-color:var(--ok)}.ring.idle{border-color:var(--warn)}.ring.away{border-color:var(--acc)}
+.big{font-size:clamp(44px,12vw,64px);font-weight:700;line-height:1}
+.cap{font-size:13px;color:var(--sub)}
+.state{font-weight:700;font-size:17px;margin-top:4px}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:14px}
+button{font:700 16px "Noto Sans JP",sans-serif;min-height:48px;padding:0 22px;border-radius:999px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink)}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:16px;text-align:center}
+.stats b{display:block;font-size:20px}
+</style>
+<section class="panel timer">
+  <div class="ring" id="ring">
+    <div>
+      <div class="cap">今日の合計</div>
+      <div class="big num" id="today">0:00</div>
+      <div class="state" id="state">停止中</div>
+    </div>
+  </div>
+  <div class="row">
+    <button id="start">開始</button>
+    <button id="stop" class="ghost" disabled>終了</button>
+  </div>
+  <div class="stats">
+    <div><span class="cap">このセッション</span><b class="num" id="sess">0:00</b></div>
+    <div><span class="cap">集中率</span><b class="num" id="rate">–</b></div>
+    <div><span class="cap">経過</span><b class="num" id="elapsed">0:00</b></div>
+  </div>
+  <p class="cap" id="msg" style="margin:14px 0 0"></p>
+</section>
+
+<style>
+.cam{position:relative;border-radius:10px;overflow:hidden;background:#000;aspect-ratio:4/3;display:none}
+.cam.on{display:block}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.cam.hide video{visibility:hidden}
+.camhead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.camhead h2,.hist h2{font-size:16px;margin:0}
+label.tg{display:flex;align-items:center;gap:8px;font-size:14px;min-height:44px}
+label.tg input{width:20px;height:20px}
+</style>
+<section class="panel">
+  <div class="camhead">
+    <h2>カメラ</h2>
+    <label class="tg"><input type="checkbox" id="hidecam"> 映像を隠す(判定は続く)</label>
+  </div>
+  <div class="cam" id="cam"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+  <p class="cap" id="camnote">スマホを立てて、机の上の手元が入るように写してください。</p>
+</section>
+
+<style>
+.hist table{width:100%;border-collapse:collapse;font-size:15px}
+.hist td{padding:8px 0;border-bottom:1px solid var(--line)}
+.hist td:last-child{text-align:right;white-space:nowrap}
+.bar{height:8px;background:var(--acc);border-radius:4px;margin-top:4px}
+.copied{color:var(--ok);font-size:13px;margin-left:8px}
+</style>
+<section class="panel hist">
+  <div class="camhead">
+    <h2>過去14日</h2>
+    <div><button class="ghost" id="copy">今日の記録をコピー</button><span class="copied" id="copied"></span></div>
+  </div>
+  <table><tbody id="hist"></tbody></table>
+  <p class="cap">記録はこの端末のブラウザにだけ保存されます。コピーした文面をLINEなどで仲間に送ってください。</p>
+</section>
+</div>
+
+<script type="module">
+import {FilesetResolver,HandLandmarker} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+{
+const $=id=>document.getElementById(id);
+const TICK=1000,SEEN_GRACE=20000,MOVE_GRACE=90000,MOVE_TH=0.008;
+const KEY="tetemo-log-v1";
+let landmarker=null,stream=null,timer=null,wakeLock=null;
+let sess={start:0,active:0,lastTick:0},lastSeen=0,lastMove=0,prevPts=null;
+
+const dayKey=(d=new Date())=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||{}}catch{return{}}};
+const save=o=>{try{localStorage.setItem(KEY,JSON.stringify(o))}catch{}};
+const fmt=ms=>{const m=Math.floor(ms/60000);return `${Math.floor(m/60)}:${String(m%60).padStart(2,"0")}`};
+const fmtJ=ms=>{const m=Math.round(ms/60000);return m>=60?`${Math.floor(m/60)}時間${m%60}分`:`${m}分`};
+
+function addActive(ms){const log=load(),k=dayKey();log[k]=(log[k]||0)+ms;save(log)}
+function todayTotal(){return load()[dayKey()]||0}
+
+function renderHist(){
+  const log=load(),rows=[];let max=1;
+  const days=[...Array(14)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-i);return d});
+  days.forEach(d=>max=Math.max(max,log[dayKey(d)]||0));
+  for(const d of days){
+    const v=log[dayKey(d)]||0;
+    const label=`${d.getMonth()+1}/${d.getDate()}(${"日月火水木金土"[d.getDay()]})`;
+    rows.push(`<tr><td>${label}<div class="bar" style="width:${Math.max(v?3:0,v/max*100)}%"></div></td><td class="num">${fmtJ(v)}</td></tr>`);
+  }
+  $("hist").innerHTML=rows.join("");
+}
+
+function setState(s){
+  const map={active:["作業中","active"],idle:["手が止まっています","idle"],away:["手が見えません","away"],off:["停止中",""]};
+  $("state").textContent=map[s][0];$("ring").className="ring "+map[s][1];
+}
+
+async function initModel(){
+  $("msg").textContent="判定モデルを読み込んでいます…";
+  const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  landmarker=await HandLandmarker.createFromOptions(fs,{
+    baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:"GPU"},
+    runningMode:"VIDEO",numHands:2});
+}
+
+function drawPts(hands){
+  const c=$("overlay"),v=$("video");c.width=v.videoWidth;c.height=v.videoHeight;
+  const g=c.getContext("2d");g.clearRect(0,0,c.width,c.height);g.fillStyle="#c8371e";
+  for(const h of hands)for(const p of h){g.beginPath();g.arc(p.x*c.width,p.y*c.height,4,0,7);g.fill()}
+}
+
+function tick(){
+  const now=performance.now(),dt=now-sess.lastTick;sess.lastTick=now;
+  const v=$("video");let hands=[];
+  if(v.readyState>=2){try{hands=landmarker.detectForVideo(v,now).landmarks||[]}catch(e){}}
+  drawPts(hands);
+  if(hands.length){
+    lastSeen=now;
+    const pts=hands.flat();
+    if(prevPts&&prevPts.length===pts.length){
+      let d=0;for(let i=0;i<pts.length;i++)d+=Math.hypot(pts[i].x-prevPts[i].x,pts[i].y-prevPts[i].y);
+      if(d/pts.length>MOVE_TH)lastMove=now;
+    }else lastMove=now;
+    prevPts=pts;
+  }else prevPts=null;
+  const seen=now-lastSeen<SEEN_GRACE,moved=now-lastMove<MOVE_GRACE;
+  if(seen&&moved){sess.active+=dt;addActive(dt);setState("active")}
+  else setState(seen?"idle":"away");
+  render();
+}
+
+function render(){
+  $("today").textContent=fmt(todayTotal());
+  const el=sess.start?performance.now()-sess.start:0;
+  $("sess").textContent=fmt(sess.active);$("elapsed").textContent=fmt(el);
+  $("rate").textContent=el>60000?Math.round(sess.active/el*100)+"%":"–";
+}
+
+async function keepAwake(){try{wakeLock=await navigator.wakeLock?.request("screen")}catch{}}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&timer)keepAwake();else if(timer)$("msg").textContent="画面を離れるとカメラが止まります。この画面を開いたままにしてください。"});
+
+$("start").onclick=async()=>{
+  $("start").disabled=true;
+  try{
+    if(!landmarker)await initModel();
+    $("msg").textContent="カメラを起動しています…";
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}},audio:false});
+    const v=$("video");v.srcObject=stream;await v.play();
+    $("cam").classList.add("on");
+    const now=performance.now();sess={start:now,active:0,lastTick:now};lastSeen=lastMove=0;prevPts=null;
+    timer=setInterval(tick,TICK);await keepAwake();
+    $("stop").disabled=false;$("msg").textContent="計測中。手が見えて動いている間だけ時間が増えます。";
+  }catch(e){
+    $("start").disabled=false;
+    $("msg").textContent="開始できませんでした:"+(e&&e.name==="NotAllowedError"?"カメラの使用が許可されていません。":String(e&&e.message||e));
+  }
+};
+
+$("stop").onclick=()=>{
+  clearInterval(timer);timer=null;
+  stream?.getTracks().forEach(t=>t.stop());stream=null;
+  try{wakeLock?.release()}catch{}
+  $("cam").classList.remove("on");setState("off");
+  $("start").disabled=false;$("stop").disabled=true;
+  $("msg").textContent=`お疲れさまでした。このセッションの作業時間は${fmtJ(sess.active)}です。`;
+  renderHist();render();
+};
+
+$("hidecam").onchange=e=>$("cam").classList.toggle("hide",e.target.checked);
+
+$("copy").onclick=async()=>{
+  const d=new Date(),t=`【手元ログ】${d.getMonth()+1}/${d.getDate()} 作業時間 ${fmtJ(todayTotal())}`;
+  try{await navigator.clipboard.writeText(t);$("copied").textContent="コピーしました"}catch{$("copied").textContent=t}
+  setTimeout(()=>$("copied").textContent="",4000);
+};
+
+setInterval(()=>{if(!timer)render()},30000);
+renderHist();render();
+}
+</script>
+</body>
+</html>
